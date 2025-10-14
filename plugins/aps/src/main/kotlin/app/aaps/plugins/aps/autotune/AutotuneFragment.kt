@@ -19,12 +19,12 @@ import android.widget.TableRow
 import android.widget.TextView
 import app.aaps.core.data.configuration.Constants
 import app.aaps.core.data.model.GlucoseUnit
+import app.aaps.core.data.model.RM
 import app.aaps.core.data.ue.Action
 import app.aaps.core.data.ue.Sources
 import app.aaps.core.data.ue.ValueWithUnit
 import app.aaps.core.interfaces.aps.Loop
 import app.aaps.core.interfaces.logging.UserEntryLogger
-import app.aaps.core.interfaces.objects.Instantiator
 import app.aaps.core.interfaces.plugin.ActivePlugin
 import app.aaps.core.interfaces.profile.ProfileFunction
 import app.aaps.core.interfaces.profile.ProfileStore
@@ -41,7 +41,7 @@ import app.aaps.core.interfaces.utils.SafeParse
 import app.aaps.core.interfaces.utils.fabric.FabricPrivacy
 import app.aaps.core.keys.BooleanKey
 import app.aaps.core.keys.IntKey
-import app.aaps.core.keys.Preferences
+import app.aaps.core.keys.interfaces.Preferences
 import app.aaps.core.objects.profile.ProfileSealed
 import app.aaps.core.ui.dialogs.OKDialog
 import app.aaps.core.ui.elements.WeekDay
@@ -58,7 +58,9 @@ import io.reactivex.rxjava3.disposables.CompositeDisposable
 import io.reactivex.rxjava3.kotlin.plusAssign
 import org.json.JSONObject
 import java.text.DecimalFormat
+import java.util.Locale
 import javax.inject.Inject
+import javax.inject.Provider
 
 class AutotuneFragment : DaggerFragment() {
 
@@ -76,8 +78,8 @@ class AutotuneFragment : DaggerFragment() {
     @Inject lateinit var injector: HasAndroidInjector
     @Inject lateinit var aapsSchedulers: AapsSchedulers
     @Inject lateinit var uiInteraction: UiInteraction
-    @Inject lateinit var instantiator: Instantiator
     @Inject lateinit var loop: Loop
+    @Inject lateinit var profileStoreProvider: Provider<ProfileStore>
 
     private var disposable: CompositeDisposable = CompositeDisposable()
     private var handler = Handler(HandlerThread(this::class.simpleName + "Handler").also { it.start() }.looper)
@@ -107,7 +109,7 @@ class AutotuneFragment : DaggerFragment() {
         if (autotunePlugin.lastNbDays.isEmpty())
             autotunePlugin.lastNbDays = preferences.get(IntKey.AutotuneDefaultTuneDays).toString()
         val defaultValue = preferences.get(IntKey.AutotuneDefaultTuneDays).toDouble()
-        profileStore = activePlugin.activeProfileSource.profile ?: instantiator.provideProfileStore(JSONObject())
+        profileStore = activePlugin.activeProfileSource.profile ?: profileStoreProvider.get().with(JSONObject())
         profileName = if (binding.profileList.text.toString() == rh.gs(app.aaps.core.ui.R.string.active)) "" else binding.profileList.text.toString()
         profileFunction.getProfile()?.let { currentProfile ->
             profile = ATProfile(profileStore.getSpecificProfile(profileName)?.let { ProfileSealed.Pure(value = it, activePlugin = null) } ?: currentProfile, LocalInsulin(""), injector)
@@ -160,7 +162,7 @@ class AutotuneFragment : DaggerFragment() {
                 OKDialog.showConfirmation(requireContext(),
                                           rh.gs(R.string.autotune_copy_localprofile_button),
                                           rh.gs(R.string.autotune_copy_local_profile_message) + "\n" + localName,
-                                          Runnable {
+                                          {
                                               val profilePlugin = activePlugin.activeProfileSource
                                               profilePlugin.addProfile(profilePlugin.copyFrom(tunedProfile.getProfile(circadian), localName))
                                               rxBus.send(EventLocalProfileChanged())
@@ -179,7 +181,7 @@ class AutotuneFragment : DaggerFragment() {
             OKDialog.showConfirmation(requireContext(),
                                       rh.gs(R.string.autotune_update_input_profile_button),
                                       rh.gs(R.string.autotune_update_local_profile_message, localName),
-                                      Runnable {
+                                      {
                                           autotunePlugin.tunedProfile?.profileName = localName
                                           autotunePlugin.updateProfile(autotunePlugin.tunedProfile)
                                           autotunePlugin.updateButtonVisibility = View.GONE
@@ -199,7 +201,7 @@ class AutotuneFragment : DaggerFragment() {
             OKDialog.showConfirmation(requireContext(),
                                       rh.gs(R.string.autotune_revert_input_profile_button),
                                       rh.gs(R.string.autotune_revert_local_profile_message, localName),
-                                      Runnable {
+                                      {
                                           autotunePlugin.tunedProfile?.profileName = ""
                                           autotunePlugin.updateProfile(autotunePlugin.pumpProfile)
                                           autotunePlugin.updateButtonVisibility = View.VISIBLE
@@ -254,13 +256,13 @@ class AutotuneFragment : DaggerFragment() {
             val tunedProfile = autotunePlugin.tunedProfile
             autotunePlugin.updateProfile(tunedProfile)
             val circadian = preferences.get(BooleanKey.AutotuneCircadianIcIsf)
-            if (loop.isDisconnected) {
+            if (loop.runningMode == RM.Mode.DISCONNECTED_PUMP) {
                 activity?.let { it1 -> OKDialog.show(it1, rh.gs(R.string.not_available_full), rh.gs(R.string.pump_disconnected)) }
             } else {
                 tunedProfile?.let { tunedP ->
                     tunedP.profileStore(circadian)?.let {
                         OKDialog.showConfirmation(requireContext(),
-                                                  rh.gs(app.aaps.core.ui.R.string.activate_profile) + ": " + tunedP.profileName + " ?",
+                                                  rh.gs(app.aaps.core.ui.R.string.activate_profile) + ": " + tunedP.profileName + "?",
                                                   {
                                                       uel.log(
                                                           action = Action.STORE_PROFILE,
@@ -322,7 +324,7 @@ class AutotuneFragment : DaggerFragment() {
     @Synchronized
     private fun updateGui() {
         _binding ?: return
-        profileStore = activePlugin.activeProfileSource.profile ?: instantiator.provideProfileStore(JSONObject())
+        profileStore = activePlugin.activeProfileSource.profile ?: profileStoreProvider.get().with(JSONObject())
         profileName = if (binding.profileList.text.toString() == rh.gs(app.aaps.core.ui.R.string.active)) "" else binding.profileList.text.toString()
         profileFunction.getProfile()?.let { currentProfile ->
             profile = ATProfile(profileStore.getSpecificProfile(profileName)?.let { ProfileSealed.Pure(value = it, activePlugin = null) } ?: currentProfile, LocalInsulin(""), injector)
@@ -570,12 +572,12 @@ class AutotuneFragment : DaggerFragment() {
             row.addView(TextView(context).apply {
                 layoutParams = lp.apply { column = 1 }
                 textAlignment = TextView.TEXT_ALIGNMENT_CENTER
-                text = String.format(format, inputValue)
+                text = String.format(Locale.getDefault(), format, inputValue)
             })
             row.addView(TextView(context).apply {
                 layoutParams = lp.apply { column = 2 }
                 textAlignment = TextView.TEXT_ALIGNMENT_CENTER
-                text = String.format(format, tunedValue)
+                text = String.format(Locale.getDefault(), format, tunedValue)
             })
             row.addView(TextView(context).apply {
                 layoutParams = lp.apply { column = 3 }
